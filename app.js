@@ -1213,7 +1213,13 @@ async function fileBlob(f) {
   if (blobCache.has(id)) return blobCache.get(id);
   const meta = (S && S.files && S.files[id]) || f;
   if (!meta.sha) throw new Error('没有文件记录');
-  const r = await ghFetch(repoPath() + '/git/blobs/' + meta.sha);
+  /* 刚传上去的文件偶尔要过一小会儿才取得到，多试几次 */
+  let r;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    r = await ghFetch(repoPath() + '/git/blobs/' + meta.sha);
+    if (r.status !== 404 && r.status !== 409 && r.status < 500) break;
+    await new Promise(res => setTimeout(res, 700 * (attempt + 1)));
+  }
   if (r.status === 401) { needAuth('令牌不对或过期了，重新输入一个。'); throw { code: 'auth' }; }
   if (!r.ok) throw new Error('取文件失败');
   const j = await r.json();
@@ -1247,6 +1253,8 @@ function hydrateFiles(root) {
       else el.src = url;
     } catch (e) {
       if (el.dataset.role === 'textprev') el.textContent = '打不开';
+      /* 没填上的不记死，下次重绘再补 */
+      el.dataset.hydrated = '';
     }
   });
 }
