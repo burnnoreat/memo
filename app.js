@@ -1751,3 +1751,5 @@ setInterval(tick, 20000);
   await loadState();
   tick();
 })();
+
+/* GitHub 版自动更新验证 */
