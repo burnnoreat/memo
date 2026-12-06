@@ -154,17 +154,25 @@ function resequence(state, catId) {
   const list = state.memos.filter(m => m.categoryId === catId).sort((a, b) => (a.order || 0) - (b.order || 0));
   list.forEach((m, i) => { m.order = i + 1; });
 }
-async function gcFiles(state) {
+function orphanFiles(state) {
   const used = new Set();
   for (const m of state.memos) for (const b of m.blocks || []) if (b.type === 'file' && b.fileId) used.add(b.fileId);
+  const out = [];
   for (const fid of Object.keys(state.files)) {
     if (used.has(fid)) continue;
     const f = state.files[fid];
+    /* 刚上传的文件可能还没挂到条目上（另一台设备正在存），缓一分钟再清 */
+    if (f && f.createdAt && Date.now() - Date.parse(f.createdAt) < 60000) continue;
+    out.push(f);
     delete state.files[fid];
-    /* 文件本体从仓库里删掉；删不成也不耽误，只是仓库里留个没人引用的文件 */
-    if (f && f.path && f.sha) {
-      try { await ghFetch(contentsPath(f.path), { method: 'DELETE', body: { message: '清理文件 ' + (f.name || fid), sha: f.sha, branch: CFG.branch } }); } catch (e) {}
-    }
+  }
+  return out;
+}
+/* 文件本体在状态提交落地之后才删；删不成下次清理再补，不会出现「条目还在、文件没了」 */
+async function deleteFileBodies(list) {
+  for (const f of list) {
+    if (!f || !f.path || !f.sha) continue;
+    try { await ghFetch(contentsPath(f.path), { method: 'DELETE', body: { message: '清理文件 ' + (f.name || f.id), sha: f.sha, branch: CFG.branch } }); } catch (e) {}
   }
 }
 async function applyOp(state, op, p) {
@@ -208,8 +216,7 @@ async function applyOp(state, op, p) {
     case 'deleteMemos': {
       const ids = new Set(Array.isArray(p.ids) ? p.ids : []);
       state.memos = state.memos.filter(m => !ids.has(m.id));
-      await gcFiles(state);
-      return { removed: ids.size };
+      return { removed: ids.size, gc: orphanFiles(state) };
     }
     case 'reorder': {
       const ids = Array.isArray(p.ids) ? p.ids : [];
@@ -282,13 +289,23 @@ async function fetchLatest() {
   if (r.status === 401) { needAuth('令牌不对或过期了，重新输入一个。'); throw { code: 'auth' }; }
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const j = await r.json();
+  const text = await stateText(j);
   stateSha = j.sha || '';
   stateEtag = r.headers.get('etag') || '';
-  S = JSON.parse(new TextDecoder().decode(b64ToBytes(j.content)));
+  S = JSON.parse(text);
 }
-async function commitState(next, message) {
+/* contents 接口对超过 1MB 的文件不再给内容（content 为空），改走 blobs 接口取 */
+async function stateText(j) {
+  if (j.content && j.encoding !== 'none') return new TextDecoder().decode(b64ToBytes(j.content));
+  if (j.sha) {
+    const b = await ghFetch(repoPath() + '/git/blobs/' + j.sha);
+    if (b.ok) { const bj = await b.json(); if (bj.content) return new TextDecoder().decode(b64ToBytes(bj.content)); }
+  }
+  throw new Error('状态尚未就绪');
+}
+async function commitState(next, message, baseSha) {
   const body = { message, content: bytesToB64(new TextEncoder().encode(JSON.stringify(next))), branch: CFG.branch };
-  if (stateSha) body.sha = stateSha;
+  if (baseSha) body.sha = baseSha;
   const r = await ghFetch(statePath(), { method: 'PUT', body });
   if (r.status === 401) { needAuth('令牌不对或过期了，重新输入一个。'); throw { code: 'auth' }; }
   if (r.status === 409 || r.status === 422) return 'conflict';
@@ -301,17 +318,27 @@ async function commitState(next, message) {
 }
 async function applyAndCommit(op, payload) {
   for (let attempt = 0; attempt < 5; attempt++) {
-    if (!S) { await loadState(); if (!S) return null; }
+    if (!S) {
+      if (!ghToken) { needAuth(); return null; }
+      try { await fetchLatest(); render(); } catch (e) { return null; }
+    }
+    /* 克隆时就把底版固定：提交校验的 sha 和版本号都来自这一份。
+     * 不然克隆之后别处（轮询、另一笔提交）推进了全局状态，会拿旧内容配新 sha 覆盖别人 */
+    const baseSha = stateSha, baseVer = S.version || 0;
     const next = JSON.parse(JSON.stringify(S));
     const r = await applyOp(next, op, payload);
     if (r.error) { toast(r.error); return null; }
-    next.version = (S.version || 0) + 1;
+    next.version = baseVer + 1;
     try {
-      const res = await commitState(next, '备忘 ' + op);
+      const res = await commitState(next, '备忘 ' + op, baseSha);
       /* 别的设备刚提交过：拉最新的，把这次操作重做一遍 */
       if (res === 'conflict') { await fetchLatest(); render(); continue; }
       S = next; render();
-      return Object.assign({ ok: true, version: S.version, state: S }, r);
+      /* 提交落地了才删文件本体 */
+      if (r.gc && r.gc.length) deleteFileBodies(r.gc);
+      const out = Object.assign({ ok: true, version: S.version, state: S }, r);
+      delete out.gc;
+      return out;
     } catch (e) {
       if (e && e.code === 'auth') return null;
       if (attempt < 4) { showConnection('正在连接备忘录…'); await new Promise(r2 => setTimeout(r2, 800 * 2 ** attempt)); continue; }
@@ -363,7 +390,11 @@ async function loadState() {
     const headers = {};
     if (stateEtag) headers['If-None-Match'] = stateEtag;
     const r = await ghFetch(statePath() + '?ref=' + encodeURIComponent(CFG.branch), { headers, signal: controller.signal, cache: 'no-store' });
-    if (r.status === 304) { failures = 0; showConnection(''); return; }
+    if (r.status === 304) {
+      /* 手里还没有数据却拿到 304：清掉标记，下一轮强制全量拉 */
+      if (!S) stateEtag = '';
+      failures = 0; showConnection(''); return;
+    }
     if (r.status === 401) return needAuth('令牌不对或过期了，重新输入一个。');
     if (r.status === 404) {
       /* 文件还没有：先确认仓库本身进得去（私有仓库没权限时也是 404） */
@@ -375,12 +406,18 @@ async function loadState() {
       return;
     }
     if (!r.ok) throw new Error('连接中断');
-    stateEtag = r.headers.get('etag') || '';
     const j = await r.json();
-    const next = JSON.parse(new TextDecoder().decode(b64ToBytes(j.content)));
+    const next = JSON.parse(await stateText(j));
     if (!Array.isArray(next.memos) || !Array.isArray(next.categories)) throw new Error('状态尚未就绪');
-    stateSha = j.sha || '';
-    if (!S || next.version !== S.version) { S = next; render(); }
+    /* 解析校验都过了才记 etag；有操作在途就不动当前状态，免得把刚存的顶掉，下一轮再拉 */
+    if (pending) { failures = 0; showConnection(''); return; }
+    if (!S || next.version > S.version) {
+      stateSha = j.sha || '';
+      stateEtag = r.headers.get('etag') || '';
+      S = next; render();
+    } else {
+      stateEtag = r.headers.get('etag') || '';
+    }
     failures = 0;
     showConnection('');
   } catch (e) {
@@ -992,6 +1029,13 @@ async function uploadFile(file) {
 /* 大文件走 Git 数据接口：先存内容，再挂到目录树上提交；分支被别人动过就重来 */
 async function uploadBigFile(path, b64, name) {
   for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt) {
+      /* 上一轮可能已经提交成功只是回音丢了：文件已在就直接用它的 sha */
+      try {
+        const ex = await ghFetch(contentsPath(path) + '?ref=' + encodeURIComponent(CFG.branch));
+        if (ex.ok) { const ej = await ex.json(); if (ej.sha) return ej.sha; }
+      } catch (e) {}
+    }
     const blobRes = await ghFetch(repoPath() + '/git/blobs', { method: 'POST', body: { content: b64, encoding: 'base64' } });
     if (blobRes.status === 401) { needAuth('令牌不对或过期了，重新输入一个。'); throw { code: 'auth' }; }
     if (!blobRes.ok) throw new Error('HTTP ' + blobRes.status);
@@ -1208,8 +1252,10 @@ function fileMeta(mid, bid) {
 /* 文件内容带令牌取回来，做成浏览器内部地址给图片/播放器/下载用；取过的不再取第二遍 */
 const blobCache = new Map();
 const urlCache = new Map();
+const missingFiles = new Set();
 async function fileBlob(f) {
   const id = f.id || f.fileId;
+  if (missingFiles.has(id)) throw new Error('文件不在了');
   if (blobCache.has(id)) return blobCache.get(id);
   const meta = (S && S.files && S.files[id]) || f;
   if (!meta.sha) throw new Error('没有文件记录');
@@ -1221,6 +1267,8 @@ async function fileBlob(f) {
     await new Promise(res => setTimeout(res, 700 * (attempt + 1)));
   }
   if (r.status === 401) { needAuth('令牌不对或过期了，重新输入一个。'); throw { code: 'auth' }; }
+  /* 重试完还是没有：记下来，别每次重绘都白跑四趟接口 */
+  if (r.status === 404) { missingFiles.add(id); throw new Error('文件不在了'); }
   if (!r.ok) throw new Error('取文件失败');
   const j = await r.json();
   const blob = new Blob([b64ToBytes(j.content)], { type: meta.mime || 'application/octet-stream' });
