@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>备忘</title>
+<meta name="theme-color" content="#f4f2ec">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="备忘">
+<link rel="stylesheet" href="style.css?v=025455cb">
+</head>
+<body>
+
+<header id="top">
+  <div class="brand">备忘</div>
+  <div class="topbtns">
+    <button id="bellBtn" class="iconbtn" title="开提醒">
+      <svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 2.2 6.3.4.5.1 1.2-.6 1.2H4.4c-.7 0-1-.7-.6-1.2C4.5 14.5 6 13 6 9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9.8 19.5a2.3 2.3 0 0 0 4.4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+    <button id="gearBtn" class="iconbtn" title="设置与历史">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<section id="connection" role="status" style="max-width:38rem;margin:1rem auto;padding:0 1rem">
+  <p id="connectionText">正在连接备忘录…</p>
+  <button id="reconnect" type="button" hidden>重新连接</button>
+  <form id="unlock" hidden><label>GitHub 令牌 <input id="accessCode" type="password" autocomplete="off" required></label> <button>打开备忘</button>
+    <div class="unlockhint">在 GitHub → Settings → Developer settings → Personal access tokens 生成一个令牌，给它 <b>memo-sync</b> 仓库 Contents 的读写权限。令牌只存在这台设备的浏览器里。</div>
+  </form>
+</section>
+<nav id="tabs"></nav>
+
+<main id="main">
+  <div id="composer">
+    <textarea id="quickInput" rows="1" placeholder="记一条…"></textarea>
+    <div class="composerrow">
+      <span class="chint"></span>
+      <button id="quickSave">记下</button>
+    </div>
+  </div>
+  <div id="banners"></div>
+  <div id="listbar"><button id="sortBtn" class="sortbtn"></button></div>
+  <div id="list"></div>
+</main>
+
+<div id="dropOverlay" class="hidden">
+  <div class="dbox">
+    <svg viewBox="0 0 24 24"><path d="M12 3v13M12 16l-4.5-4.5M12 16l4.5-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <div class="dtxt">放到哪？</div>
+  </div>
+</div>
+
+<div id="modal" class="hidden"></div>
+<div id="panel" class="hidden"></div>
+
+<script src="config.js?v=025455cb"></script>
+<script src="qrcode.min.js?v=025455cb"></script>
+<script src="app.js?v=025455cb"></script>
+<script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(function(){}); }</script>
+</body>
+</html>
